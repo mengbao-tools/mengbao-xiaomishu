@@ -5,11 +5,11 @@
 // 功能：图片画廊预览、搜索过滤、自动翻页、收藏用户与帖子、
 //       评论侧边面板、浏览历史标记、自定义头像、按时间排序
 // ============================================================
-// 版本：1.8
+// 版本：1.9
 // ==UserScript==
 // @name         萌宝小秘书
 // @namespace    https://violentmonkey.mengbao.local/
-// @version      1.8
+// @version      1.9
 // @updateURL    https://cdn.jsdelivr.net/gh/mengbao-tools/mengbao-xiaomishu@main/mengbao.user.js
 // @downloadURL  https://cdn.jsdelivr.net/gh/mengbao-tools/mengbao-xiaomishu@main/mengbao.user.js
 // @description  Discuz 论坛增强套件：图片画廊预览、大图查看器、搜索过滤、自动翻页、收藏用户与帖子、评论侧边面板、评分自动满分、浏览历史标记、自定义头像
@@ -81,7 +81,24 @@
         HTML_POOL_GAP_MS: 80, // 全局 HTML 池每次发起的间隔（ms）：一条条喂，别一口气挤出去
         HTML_POOL_CACHE_TTL: 60000, // 同一 URL 的 HTML 复用窗口（ms）：看图与热度同抓一页，复用后请求量减半
         HTML_POOL_CACHE_MAX: 120, // HTML 复用缓存条数上限：单页约 80KB，120 条约 10MB 上限
+        PREFETCH_CONCURRENCY: 3, // 后台预取图片并发数：压到 3，让两条连接留给正文和画廊，避免自己人抢自己人
+        PREFETCH_TIMEOUT_MS: 20000, // 单张预取超时：原图较大，15 秒容易误杀；超时只释放并发位，底层请求不会中断
+        PREFETCH_TIMEOUT_MIN_MS: 12000, // 自适应下限：夜间中位耗时偏高时收紧，槽位不被僵尸请求占死
+        PREFETCH_CONCURRENCY_MIN: 2, // 自适应下限：夜间一路超时就把总量收回来
+        PREFETCH_CONCURRENCY_MAX: 12, // 自适应上限：白天快时逐步抬到 12（用户指定试高上限，撞 429 时自适应会自动降档）
+        PREFETCH_LATENCY_WINDOW: 8, // 单张耗时滑动窗口长度：8 张够判断趋势，又不至于太迟
+        PREFETCH_DECIDE_STEP: 4, // 评估节拍：每 4 个完成样本重算一次（窗口的一半），避免每张图都判一次
+        PREFETCH_UP_STEPS: 3, // 升并发要连续 3 次评估都够快：抬得慢，避免一冲动冲到 8 再连着降
+        PREFETCH_DOWN_STEPS: 2, // 降并发只要连续 2 次评估变慢：落得快，先保带宽
+        PREFETCH_GALLERY_CONCURRENCY: 2, // 画廊开着时的总量：让「往后 10 张」跟得上，又不跟眼前大图抢
+        PREFETCH_ROLL_PAUSE_MS: 500, // 滚动期间暂停预取，停手多久后按新位置重排续跑（ms）
+        PREFETCH_NEAR_RATIO: 1.2, // 滚动中只放行「近处」：距视口中线不超过 1.2 屏的图继续下载，远处的等停手
+        PREFETCH_SCROLL_RETHROTTLE_MS: 120, // 滚动中重算距离的最小间隔（ms）：525 张逐个取 rect，压到每秒约 8 次
+        PREFETCH_GALLERY_RESUME_MS: 1000, // 画廊关闭后隔多久恢复预取（ms）：立刻续会马上抢带宽
     };
+
+    // 已读底色固定浅灰：面板不再提供入口，mengbao.browse.color 已降为 legacy（只读兼容，不参与渲染）
+    const BROWSED_BG = '#f0f0f0';
 
     // ===================== 统一配置 Schema（所有存储键的唯一登记处） =====================
     // 字段：def=默认值 / type=类型 / backup=是否参与全量备份与导入 / min,max=数值范围 / validate=附加校验
@@ -116,7 +133,7 @@
         'mengbao.debug':                     { type: 'boolean',  def: false, backup: true },
         'mengbao.browse.enabled':            { type: 'boolean',  def: true, backup: true },
         'mengbao.browse.history':            { type: 'object',   def: { time: 0, data: {} }, backup: true, validate: vOldOrNew(x => !!x && typeof x === 'object' && !Array.isArray(x) && typeof x.time === 'number' && !!x.data && typeof x.data === 'object' && !Array.isArray(x.data)) },
-        'mengbao.browse.color':              { type: 'color',    def: '#f0f0f0', backup: true },
+        'mengbao.browse.color':              { type: 'color',    def: '#f0f0f0', backup: false, legacy: true, validate: vOldOrNew((x) => typeof x === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(x)) },
         'mengbao.browse.strike':             { type: 'boolean',  def: true, backup: true },
         'mengbao.page.width':               { type: 'number',   def: 1200, min: 960, max: 1200, backup: true, validate: vOldOrNew(function (x) { return typeof x === 'number' && [960, 1200].indexOf(x) !== -1; }) },
         'mengbao.owner.meta':               { type: 'object',   def: {}, backup: false },
@@ -129,6 +146,7 @@
         'mengbao.kantu.cache':               { type: 'object',   def: {} },
         'mengbao.kantu.preload':             { type: 'number',   def: 3, min: 1, max: 12, backup: true, validate: vOldOrNew(x => typeof x === 'number' && Number.isFinite(x)) },
         'mengbao.kantu.thumbH':              { type: 'number',   def: 200, min: 120, max: 320, backup: true, validate: vOldOrNew(x => typeof x === 'number' && Number.isFinite(x)) },
+        'mengbao.kantu.prefetch':            { type: 'number',   def: 1, min: 0, max: 1, backup: true, validate: vOldOrNew(x => x === 0 || x === 1) },
         'mengbao.avatars.user':              { type: 'array',    def: [], backup: false, validate: vOldOrNew(x => Array.isArray(x) && x.every(a => a === null || (!!a && typeof a === 'object' && typeof a.data === 'string' && /^data:image\//.test(a.data))) && x.filter(Boolean).length <= 9) },
         'mengbao.avatars.backup.v132':       { type: 'array',    def: [], backup: true, validate: vOldOrNew(x => Array.isArray(x)) },
         'mengbao.comment.avatarChoice':      { type: 'string',   def: '', backup: true, validate: vOldOrNew(x => typeof x === 'string') },
@@ -371,6 +389,13 @@
                 ta.remove();
                 return ok;
             } catch (e) { return false; }
+        },
+        _dbgCache: null,
+        isDebugEnabled() {
+            if (this._dbgCache === null) {
+                try { this._dbgCache = !!this.storage.get('mengbao.debug', false); } catch (e) { this._dbgCache = false; }
+            }
+            return this._dbgCache;
         },
         // 日志分级输出到控制台；debug 级别读 mengbao.debug 开关（默认关），不刷生产控制台
         log(level, ...args) {
@@ -685,6 +710,10 @@
         'mengbao.page.width',
         'mengbao.owner.metaEnabled'
     ];
+    // 注意：mengbao.kantu.prefetch 曾误登记在上面的分桶名单里（1.9 的登记错误，本版已摘除）。
+    //       它是「后台预取图片」的全局开关，读写都走 Util.storage，不该按登录账号分桶；
+    //       混进名单会让它不随备份导出、导入后被写成 { uid: 0|1 } 导致关不掉。
+    //       历史脏值由下方 migrateAllOnce 里的拍平逻辑一次性修正。
     let _currentUserId = -1;
     let _currentUserIdResolved = false;
     let _currentUserIdTries = 0;
@@ -842,6 +871,22 @@
                     Util.log('info', '过滤配置迁移到用户分桶：', gb);
                 }
             } catch (e) { Util.log('error', '过滤配置迁移失败：', e); }
+            // 一次性修正：1.9 曾把全局开关 mengbao.kantu.prefetch 当成分桶键，
+            //   历史导入可能把它写成 { uid: 0|1 }。读回对象恒为真 → 设置里勾掉也不生效。
+            //   这里拍平回裸值 0/1；拍不出来（多桶且无当前桶）时回落默认 1，宁可按默认开，
+            //   也不留一个「关不掉」的对象在那里。幂等：已经是数字就直接跳过。
+            try {
+                const pRaw = Util.storage.get('mengbao.kantu.prefetch', null);
+                if (pRaw && typeof pRaw === 'object' && !Array.isArray(pRaw)) {
+                    const pb = this.curBucket();
+                    const keys = Object.keys(pRaw);
+                    let v = pRaw[pb];
+                    if (v === undefined && keys.length === 1) v = pRaw[keys[0]];
+                    const flat = (v === 0 || v === 1) ? v : 1;
+                    Util.storage.set('mengbao.kantu.prefetch', flat);
+                    Util.log('info', '预取开关由分桶结构拍平为全局值：', flat, '(原结构键：' + keys.join(',') + ')');
+                }
+            } catch (e) { Util.log('error', '预取开关拍平失败：', e); }
             if (Util.storage.get('mengbao.userstore.migrated', false)) return;
             USER_STORE_KEYS.forEach(k => this.migrateKey(k));
             Util.storage.set('mengbao.userstore.migrated', true);
@@ -1401,6 +1446,11 @@
         .mb-setting-section { margin:0 16px; }
         .mb-setting-section h4 { margin:0 0 10px;font-weight:600;font-size:var(--mb-font-title);color:var(--mb-text-primary); }
         .mb-setting-section h4 { padding-left:8px; border-left:3px solid var(--mb-accent); line-height:1.3; }
+        /* 分组标题右侧的小开关：挂在标题行里，不占两列网格的格子，避免「一个控件占一整行、另一边空着」 */
+        .mb-setting-section h4.mb-has-toggle { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .mb-setting-section h4.mb-has-toggle > span:first-child { flex-shrink:0; }
+        .mb-sect-toggle { display:flex; align-items:center; gap:5px; font-weight:400; font-size:var(--mb-font-sm); color:var(--mb-text-muted); cursor:pointer; flex-shrink:0; white-space:nowrap; }
+        .mb-sect-toggle input { margin:0; cursor:pointer; }
         .mb-setting-section h4 .icon { margin-right:4px; }
         .mb-setting-h4 .icon { margin-right:4px; }
         .mb-setting-grid { display:grid;grid-template-columns:1fr 1fr;gap:10px 24px;margin:4px 0 0; }
@@ -1419,9 +1469,9 @@
         .mb-setting-row select { cursor:pointer; text-align:left; appearance:none; -webkit-appearance:none; -moz-appearance:none; background-image:none; }
         .mb-setting-row input[type=color] { height:34px; padding:4px; cursor:pointer; -webkit-appearance:none; appearance:none; display:flex; align-items:center; justify-content:center; }
         .mb-setting-row .mb-input-base:focus { box-shadow:0 0 0 2px var(--mb-accent-soft); }
-        .mb-setting-row .mb-input-base { height:24px; padding:0 8px; width:96px; line-height:22px; border:1px solid var(--mb-border); background:var(--mb-bg-page); border-radius:var(--mb-radius-sm); }
-        .mb-setting-row select.mb-input-base { width:auto; min-width:96px; height:24px; padding:0 10px; line-height:22px; text-align:center; text-align-last:center; }
-        .mb-setting-row input[type=color].mb-input-base { width:96px; height:24px; padding:2px; }
+        .mb-setting-row .mb-input-base { height:24px; padding:0 8px; width:116px; line-height:22px; border:1px solid var(--mb-border); background:var(--mb-bg-page); border-radius:var(--mb-radius-sm); }
+        .mb-setting-row select.mb-input-base { width:116px; min-width:0; height:24px; padding:0 6px; line-height:22px; text-align:center; text-align-last:center; }
+        .mb-setting-row input[type=color].mb-input-base { width:116px; height:24px; padding:2px; }
         .mb-setting-row input[type="checkbox"] { width:14px; height:14px; }
         .mb-setting-row input[type=color]::-webkit-color-swatch-wrapper { padding:0; display:flex; align-items:center; justify-content:center; }
         .mb-setting-row input[type=color]::-webkit-color-swatch { border:none; border-radius:var(--mb-radius-sm); width:100%; height:100%; }
@@ -1476,6 +1526,15 @@
         .mb-fab-panel--flip-x { left:auto;right:0; }
         .mb-fab-panel--flip-y { top:auto;bottom:calc(100% + 8px); }
         /* 小屏（弹窗）响应式 */
+        /* 响应式断点：窄屏下弹窗、设置面板与画廊网格不挤爆；画廊列数 5 → 3 → 2 → 2
+           注意：这几档是布局适配，不是触屏专属，桌面窄窗口同样生效 */
+        @media (max-width:768px) {
+            .mb-fab-panel { max-width:calc(100vw - 32px); padding:12px; }
+            .mb-modal-box { max-width:calc(100vw - 32px) !important; max-height:calc(100vh - 40px); overflow-y:auto; }
+            .mb-modal-box--md, .mb-modal-box--setting { width:auto !important; }
+            .mb-setting-row { flex-wrap:wrap; }
+            .mb-gallery-grid { padding:10px; gap:10px; }
+        }
         @media (max-width:640px) {
             .mb-setting-grid { grid-template-columns:1fr !important; }
             .mb-setting-row label { width:auto; }
@@ -2206,6 +2265,7 @@
 
         open(imgArr, startIndex, postTitle, imgRefs, mainCount, direct, originImg, fromThread) {
             if (!imgArr || imgArr.length === 0) return null;
+            try { if (Mengbao.Kantu && Mengbao.Kantu.holdPrefetchForGallery) Mengbao.Kantu.holdPrefetchForGallery(null, imgArr, startIndex); } catch (e) {}
             mainCount = mainCount || 0;
             this._reuseLogged = false; // 每次开画廊都允许打一条复用统计
             const replyCount = imgArr.length - mainCount;
@@ -2259,6 +2319,7 @@
                     Util.toast('💡 滚轮切换图片 · Ctrl+滚轮缩放（放大后可拖动）· 双击图片或点顶部条退出 · Esc 也可关闭', 4000, 'kantu');
                 }
                 currentIdx = (idx + imgArr.length) % imgArr.length;
+                try { if (Mengbao.Kantu && Mengbao.Kantu.setGalleryAnchor) Mengbao.Kantu.setGalleryAnchor(currentIdx); } catch (e) {}
                 // 切换图片时，先显示加载中，隐藏大图
                 const loading = mask.querySelector('.mb-single-loading');
                 const failEl = mask.querySelector('.mb-single-fail');
@@ -2379,6 +2440,7 @@
                 }, 200);
                 // 解锁滚动
                 this._unlockScroll();
+                try { if (Mengbao.Kantu && Mengbao.Kantu.releasePrefetchFromGallery) Mengbao.Kantu.releasePrefetchFromGallery(); } catch (e) {}
                 // 关闭：滚动到目标图片
                 if (!skipScroll) {
                     // 如果是点击X按钮，就回到最初点击的图片（originImg）；否则回到最后浏览的图片
@@ -2691,6 +2753,32 @@
         _doneTids: new Set(), _epoch: 0,
         _failedTids: new Set(),          // 本次会话里加载失败的帖子：不再自动重试，只等用户手动点 [重试]
         _continuous: false, _doneToastShown: false, _listObserver: null, _obsTimer: null,
+        _prefetchSeen: new Set(), // 已入队的 URL：跨页 / 跨轮保留，避免同一张图重复请求
+        _prefetchInflight: new Set(), // 正在传输的 URL：掐断时只把这些从 seen 里摘掉，已完成的保留
+        _prefetchOnlyTid: null, // 画廊开着时只铺这一帖的图（），null = 不筛选
+        _prefetchAnchorIdx: -1, // 画廊里当前在看第几张（）：预取据此优先补「往后 10 张」
+        _prefetchToken: 0, // 预取轮次令牌：停止 / 翻页时自增，旧队列据此自行退出
+        _prefetchRetryTimer: null, // 预取补跑定时器：翻页收尾踩空窗时，等新帖缓存到位再试一次
+        _prefetchNearOnly: false, // 滚动中只放行近处图，停手 PREFETCH_ROLL_PAUSE_MS 后清零
+        _lastScrollAt: 0, // 最后一次滚动的时间戳：兜底解除「只近处」时用来确认已经停手
+        _prefetchNearFallbackAt: 0, // 上一次兜底解除的时间戳：每 500ms 最多兜底一次，防止 pump 空转
+        _prefetchRunDone: 0, // 本轮预取已完成张数（只用于反馈，不影响队列）
+        _prefetchRunTotal: 0, // 本轮预取总张数
+        _prefetchRunFinished: false, // 本轮是否已经给过完成反馈
+        _prefetchHidden: false, // 页面在后台：不再发新请求（Chrome 会把后台资源请求排队，发了也是僵尸）
+        _prefetchRunOk: 0, // 本轮成功计数
+        _prefetchRunErr: 0, // 本轮失败计数（不含超时）
+        _prefetchRunTimeout: 0, // 本轮超时计数
+        _prefetchErrLogged: 0, // 失败日志只打前 10 条，避免刷屏
+        _prefetchVisBound: false, // 可见性监听是否已绑定（）
+        _prefetchTimeoutLogged: 0, // 超时日志同样只打前 10 条
+        _prefetchGalleryUrls: null, // 画廊里的图集（）：这批优先下载，其余帖不受影响
+        _prefetchGalleryIndex: null, // url -> 画廊内序号，用于「往后 10 张」判定
+        _prefetchConc: 3, // 当前生效的预取并发（自适应调整，仅内存态）
+        _prefetchTimeoutCur: 20000, // 当前生效的单张超时（自适应调整，仅内存态）
+        _prefetchLatency: [], // 最近若干张的成功耗时（ms），超时不计入，避免把自适应带偏
+        _prefetchConsecFail: 0, // 连续失败/超时次数：>=2 就收并发
+        _doneToastShown: false,
 
         _markDone(tid) {
             if (!tid || this._doneTids.has(tid)) return;
@@ -2709,6 +2797,7 @@
                 }
                 this.loadedPostCache.delete(oldestKey);
             }
+            this._schedulePrefetch();
         },
 
         _restoreOrRebuild(tid, anchor) {
@@ -3339,11 +3428,525 @@
             if (this._obsTimer) { clearTimeout(this._obsTimer); this._obsTimer = null; }
             if (this._listObserver) { this._listObserver.disconnect(); this._listObserver = null; }
         },
+        _setPrefetchHint(text) {
+            const fabBtn = this.fab && this.fab.el && this.fab.el.querySelector('.mb-fab-btn');
+            if (!fabBtn) return;
+            fabBtn.title = text || '';
+        },
+        // 单张下载只用 Image 通道：Worker 里的 fetch 在本站被 CSP/插件拦死（Failed to fetch 全量失败），
+        // 既发不出去又白占并发位，起整条通道撤掉。
+        _prefetchOne(url, done) {
+            const img = new Image();
+            let settled = false;
+            let timer = null;
+            const fin = () => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                done('img', '');
+            };
+            img.onload = fin;
+            img.onerror = () => done('err', 'img-error');
+            timer = setTimeout(fin, this._prefetchTimeoutCur);
+            img.src = url;
+        },
+        // 诊断：队列还剩图却取不出下一张时，把运行态一次性打出来（3 秒节流，防刷屏）
+        _logPrefetchStall() {
+            if (!Util.isDebugEnabled()) return;
+            const now = Date.now();
+            if (now - (this._prefetchStallAt || 0) < 3000) return;
+            this._prefetchStallAt = now;
+            Util.log('debug', '后台预取停在队列', {
+                left: this._prefetchNeed ? this._prefetchNeed.length : -1,
+                only: this._prefetchOnlyTid,
+                near: this._prefetchNearOnly,
+                paused: this._prefetchPaused,
+                inflight: this._prefetchInflight.size,
+                done: this._prefetchRunDone,
+            });
+        },
+        _startPrefetch() {
+            if (this._prefetchStarted) return;
+            if (!Util.storage.get('mengbao.kantu.prefetch', 1)) return; // 设置里关掉就不跑
+            const preloadRaw = parseInt(Util.storage.get('mengbao.kantu.preload', CONST.FIX_PRELOAD), 10);
+            const preloadCount = Number.isFinite(preloadRaw) ? Math.min(12, Math.max(1, preloadRaw)) : CONST.FIX_PRELOAD;
+            // 待补帖：前 N 张已经在预览行里请求过；seen 里的跳过，避免翻页后把已入队的图再发一遍
+            // 队列从「按帖」改成「按图」，每张图用它自己的纵向位置算距离。
+            // 原因：一帖 88 张图全挂在同一个容器里，按帖子中线算出的距离对这 88 张完全一样，
+            // 排序就退化成「谁先入队谁先跑」= 文档顺序；滚到帖子中部时，离眼睛最近的图反而排在最后。
+            // 来源用全量内存缓存：_countedTids 只在「首次扫描、尚未缓存」时写入，命中缓存的帖子直接 return，
+            // 重开看图或翻页重扫时集合被清空就再也不会填回，预取会被误判成「没有可补图片」而静默退出。
+            const need = [];
+            Array.from(this.loadedPostCache.keys()).forEach((tid) => {
+                const entry = this.loadedPostCache.get(tid);
+                if (!entry || !Array.isArray(entry.imgs)) return;
+                const nodes = this._entryImageNodes(entry);
+                entry.imgs.forEach((url, idx) => {
+                    if (idx < preloadCount) return; // 前 N 张已经在预览行里请求过
+                    if (!url || this._prefetchSeen.has(url)) return;
+                    need.push({ tid, url, idx, dist: this._imageDistance(entry, nodes, idx, tid) });
+                });
+            });
+            // 本页暂时没有可补的图（多半是翻页后新帖还没缓存进来）：既不置标志也不占位，
+            // 等这批帖落地时 _schedulePrefetch 会再叫一次。
+            if (!need.length) {
+                if (Util.isDebugEnabled()) Util.log('debug', '后台预取暂缓：本页还没有可补图片', { posts: this.loadedPostCache.size });
+                return;
+            }
+            this._prefetchStarted = true; // 只有真要发请求才置位，早退一律不占标志
+            this._prefetchNeed = need;
+            this._prefetchPaused = false; // 画廊开着也照跑，靠 _prefetchOnlyTid + 并发 1 收着来
+            this._ensurePrefetchScrollWatch();
+            const total = need.length;
+            this._prefetchRunTotal = total;
+            this._prefetchRunDone = 0;
+            this._prefetchRunFinished = false;
+            this._prefetchRunOk = 0;
+            this._prefetchRunErr = 0;
+            this._prefetchRunTimeout = 0;
+            this._prefetchErrLogged = 0;
+            this._setPrefetchHint('后台预取 0/' + total);
+            Util.toast('本页剩余 ' + total + ' 张图开始后台预取', 2000, 'kantu');
+            if (Util.isDebugEnabled()) {
+                Util.log('debug', '开始后台预取图片', { urls: total, concurrency: CONST.PREFETCH_CONCURRENCY, max: CONST.PREFETCH_CONCURRENCY_MAX });
+            }
+            this._prefetchConc = CONST.PREFETCH_CONCURRENCY;
+            this._prefetchTimeoutCur = CONST.PREFETCH_TIMEOUT_MS;
+            this._prefetchLatency = [];
+            this._prefetchConsecFail = 0;
+            const token = this._prefetchToken;
+            let active = 0;
+            const pump = () => {
+                if (this._prefetchToken !== token) return; // 停止 / 翻页已掐断，旧队列就地退出
+                if (this._prefetchPaused) { this._logPrefetchStall(); return; } // 暂停中：不发新请求，等恢复再续
+                // 页面在后台：Chrome 会把资源请求排队不发，发了也只有 12/20 秒的僵尸超时，干脆停手
+                if (this._prefetchHidden) return;
+                // 画廊开着留 2 路：既压住总量不跟眼前大图抢，又让「往后 10 张」能跟上翻页
+                const conc = this._prefetchGalleryHold
+                    ? Math.min(CONST.PREFETCH_GALLERY_CONCURRENCY, this._prefetchConc)
+                    : this._prefetchConc;
+                while (active < conc) {
+                    const item = this._pickPrefetchItem();
+                    if (!item) {
+                        // 兜底：滚动设的「只近处」可能因切后台 / 事件丢失没被解除，队列里明明还有图却一张也取不出。
+                        // 只在「已停手 500ms、确实没有任何请求在飞、非后台、非暂停」时放开限制补完，滚动期间仍按近处走。
+                        const idle = Date.now() - (this._lastScrollAt || 0) >= CONST.PREFETCH_ROLL_PAUSE_MS;
+                        const throttled = Date.now() - (this._prefetchNearFallbackAt || 0) >= CONST.PREFETCH_ROLL_PAUSE_MS;
+                        if (active === 0 && this._prefetchNearOnly && !this._prefetchHidden && !this._prefetchPaused && idle && throttled) {
+                            this._prefetchNearFallbackAt = Date.now();
+                            this._prefetchNearOnly = false;
+                            this._refreshPrefetchDistances();
+                            if (Util.isDebugEnabled()) {
+                                Util.log('debug', '预取解除近处限制', { left: (this._prefetchNeed || []).length });
+                            }
+                            continue; // 放开后重取一次；仍取不到就在下一轮正常打「停在队列」
+                        }
+                        if (active === 0) this._logPrefetchStall(); // 全队零在飞却取不出图：打出卡在哪
+                        break;
+                    }
+                    const url = item.url;
+                    const startedAt = Date.now();
+                    active++;
+                    let settled = false;
+                    const done = (kind, msg) => {
+                        if (settled) return;
+                        settled = true;
+                        if (this._prefetchToken !== token) return; // 已停止 / 翻页：旧队列不再动计数
+                        this._prefetchInflight.delete(url);
+                        active--;
+                        this._prefetchRunDone++;
+                        if (kind === 'ok' || kind === 'img') {
+                            this._prefetchRunOk++;
+                        } else if (kind === 'timeout') {
+                            this._prefetchRunTimeout++;
+                            // 超时是「请求发出去、20 秒没回包」的唯一硬证据：逐条留下，别只留计数
+                            if (this._prefetchTimeoutLogged < 10 && Util.isDebugEnabled()) {
+                                this._prefetchTimeoutLogged++;
+                                Util.log('debug', '预取超时', { url: url, timeout: this._prefetchTimeoutCur });
+                            }
+                        } else {
+                            this._prefetchRunErr++;
+                            // 失败只打前 10 条，够判断「403 / 0 字节 / 跨域被拒」是哪一类
+                            if (this._prefetchErrLogged < 10 && Util.isDebugEnabled()) {
+                                this._prefetchErrLogged++;
+                                Util.log('debug', '预取失败', { url: url, msg: msg });
+                            }
+                        }
+                        this._adaptPrefetch(kind, startedAt);
+                        this._setPrefetchHint('后台预取 ' + this._prefetchRunDone + '/' + this._prefetchRunTotal);
+                        if (this._prefetchRunDone % 50 === 0 && Util.isDebugEnabled()) {
+                            Util.log('debug', '后台预取进度', { done: this._prefetchRunDone, total: this._prefetchRunTotal, ok: this._prefetchRunOk, err: this._prefetchRunErr, timeout: this._prefetchRunTimeout });
+                        }
+                        pump();
+                        // 队列排空且没有在飞请求：给一次性收尾反馈
+                        if (!this._prefetchRunFinished && !need.length && active === 0) {
+                            this._prefetchRunFinished = true;
+                            this._setPrefetchHint('');
+                            if (Util.isDebugEnabled()) {
+                                Util.log('debug', '后台预取完成', { done: this._prefetchRunDone, total: this._prefetchRunTotal, ok: this._prefetchRunOk, err: this._prefetchRunErr, timeout: this._prefetchRunTimeout });
+                            }
+                            Util.toast('本页剩余 ' + this._prefetchRunTotal + ' 张图预取完成', 2000, 'kantu');
+                        }
+                    };
+                    this._prefetchOne(url, done);
+                }
+            };
+            this._prefetchPump = pump;
+            pump();
+        },
+        // 自适应：白天快就抬并发，夜里一路超时就收回来。
+        // 只用成功样本算中位耗时；超时是人为截断的假耗时，混进来会把并发一路往下带。
+        _adaptPrefetch(kind, startedAt) {
+            const okKind = (kind === 'ok' || kind === 'img');
+            if (!okKind) {
+                this._prefetchConsecFail++;
+            } else {
+                this._prefetchConsecFail = 0;
+                const dur = Math.max(0, Date.now() - startedAt);
+                const lat = this._prefetchLatency;
+                lat.push(dur);
+                while (lat.length > CONST.PREFETCH_LATENCY_WINDOW) lat.shift();
+            }
+            if (this._prefetchLatency.length < 4) return; // 样本太少不动，避免一开始就抖
+            // 评估节拍：成功与失败都计一次样本，凑够 DECIDE_STEP 才重算。
+            // 否则窗口几乎没变却每张都判一次，所谓滞后形同虚设。
+            this._prefetchEvalCount = (this._prefetchEvalCount || 0) + 1;
+            const decidedAt = this._prefetchDecidedAt || 0;
+            if (this._prefetchEvalCount - decidedAt < CONST.PREFETCH_DECIDE_STEP) return;
+            this._prefetchDecidedAt = this._prefetchEvalCount;
+
+            const sorted = this._prefetchLatency.slice().sort((a, b) => a - b);
+            const med = sorted[Math.floor(sorted.length / 2)];
+
+            // 方向：1 升 / -1 降 / 0 不动
+            let dir = 0;
+            if (med <= 1200 && this._prefetchConsecFail === 0) dir = 1;
+            else if (med >= 4000 || this._prefetchConsecFail >= 2) dir = -1;
+            this._prefetchDirStreak = dir !== 0 && dir === this._prefetchDir ? (this._prefetchDirStreak || 0) + 1 : dir === 0 ? 0 : 1;
+            this._prefetchDir = dir;
+
+            // 升慢降快：升要连击 UP_STEPS 次，降只需 DOWN_STEPS 次（先保住带宽）
+            const need = dir > 0 ? CONST.PREFETCH_UP_STEPS : CONST.PREFETCH_DOWN_STEPS;
+            if (dir !== 0 && this._prefetchDirStreak >= need) {
+                const next =
+                    dir > 0
+                        ? Math.min(CONST.PREFETCH_CONCURRENCY_MAX, this._prefetchConc + 1)
+                        : Math.max(CONST.PREFETCH_CONCURRENCY_MIN, this._prefetchConc - 1);
+                if (next !== this._prefetchConc) {
+                    if (Util.isDebugEnabled()) {
+                        Util.log('debug', '预取并发调整', { from: this._prefetchConc, to: next, med: med, fail: this._prefetchConsecFail, streak: this._prefetchDirStreak });
+                    }
+                    this._prefetchConc = next;
+                }
+                this._prefetchDirStreak = 0;
+            }
+
+            // 中位耗时偏高多半是夜间站点慢：超时收紧，槽位轮转快一点；同样连击 2 次才切换
+            const wantTimeout = med >= 8000 ? CONST.PREFETCH_TIMEOUT_MIN_MS : CONST.PREFETCH_TIMEOUT_MS;
+            const tdir = wantTimeout === this._prefetchTimeoutCur ? 0 : wantTimeout < this._prefetchTimeoutCur ? -1 : 1;
+            this._prefetchTimeoutStreak = tdir !== 0 && tdir === this._prefetchTimeoutDir ? (this._prefetchTimeoutStreak || 0) + 1 : tdir === 0 ? 0 : 1;
+            this._prefetchTimeoutDir = tdir;
+            if (tdir !== 0 && this._prefetchTimeoutStreak >= CONST.PREFETCH_DOWN_STEPS) {
+                if (Util.isDebugEnabled()) {
+                    Util.log('debug', '预取超时调整', { from: this._prefetchTimeoutCur, to: wantTimeout, med: med, streak: this._prefetchTimeoutStreak });
+                }
+                this._prefetchTimeoutCur = wantTimeout;
+                this._prefetchTimeoutStreak = 0;
+            }
+        },
+        // 取下一张：在待补队列里挑「离视口中线最近」的那一帖，拿走它剩下的第一张。
+        // 这样滚到哪儿，哪一帖就先被铺满；铺完为止，不设数量上限。
+        _pickPrefetchItem() {
+            const need = this._prefetchNeed;
+            if (!need || !need.length) return null;
+            const only = this._prefetchOnlyTid;
+            // 画廊开着：先挑画廊这批（当前往后 10 张最优先），挑不到再走原有逻辑，其余帖不受影响
+            let best = this._pickGalleryIndex(need);
+            if (best < 0 && only) {
+                // 画廊开着：先补「当前这张往后 10 张」，你在画廊里往后翻就不用现场等；
+                // 这 10 张都下完了，再补同帖其余（仍按序号由近到远）
+                const from = this._prefetchAnchorIdx;
+                if (from >= 0) {
+                    for (let i = 0; i < need.length; i++) {
+                        if (need[i].tid !== only) continue;
+                        if (need[i].idx <= from || need[i].idx > from + 10) continue;
+                        if (best < 0 || need[i].idx < need[best].idx) best = i;
+                    }
+                }
+                if (best < 0) {
+                    for (let i = 0; i < need.length; i++) {
+                        if (need[i].tid !== only) continue;
+                        if (best < 0 || need[i].idx < need[best].idx) best = i;
+                    }
+                }
+                if (best < 0) return null; // 当前帖铺完了，剩下等画廊关闭再续
+            } else if (best < 0) {
+                // 滚动中只挑近处的图；全都超过阈值就原地等停手，不清空队列
+                const nearMax = this._prefetchNearOnly ? window.innerHeight * CONST.PREFETCH_NEAR_RATIO : Infinity;
+                for (let i = 0; i < need.length; i++) {
+                    if (need[i].dist > nearMax) continue;
+                    if (best < 0 || need[i].dist < need[best].dist) best = i;
+                }
+                if (best < 0) return null;
+            }
+            const item = need.splice(best, 1)[0];
+            if (!item || !item.url) return null;
+            this._prefetchSeen.add(item.url);
+            this._prefetchInflight.add(item.url);
+            return { url: item.url, tid: item.tid };
+        },
+        // 帖子内每张图的 DOM 节点，下标与 entry.imgs 一一对应。
+        // entry.imgs 是渲染预览时按文档顺序扫出来的；这里用同一套过滤条件重扫一遍，
+        // 排除签名档里的图——签名档不属于正文，预取它没意义，索引错位还会把距离算歪。
+        _entryImageNodes(entry) {
+            if (!entry || !entry.dom) return [];
+            if (entry._mbImgNodes && entry._mbImgNodesDom === entry.dom) return entry._mbImgNodes;
+            let nodes = [];
+            try {
+                // 过滤规则必须与 extractImages 一致：否则占位图被剔掉后，图与节点下标会整体错位
+                nodes = Array.from(entry.dom.querySelectorAll('img.zoom')).filter((el) => {
+                    if (el.closest('.sign')) return false;
+                    const zf = el.getAttribute('zoomfile');
+                    const f = el.getAttribute('file');
+                    const src = el.getAttribute('src');
+                    if (/missing_/i.test([zf, f, src].join(' '))) return false;
+                    if (/\/static\/image\/common\/none\.(gif|png)/i.test(src || '')) return false;
+                    return true;
+                });
+            } catch (e) {
+                nodes = [];
+            }
+            entry._mbImgNodes = nodes;
+            entry._mbImgNodesDom = entry.dom;
+            return nodes;
+        },
+        // 单张图与视口中线的距离：优先用这张图自己的节点位置。
+        // 拿不到时（还没渲染 / 被折叠 / 索引对不上）退回「帖子距离 + 序号微量偏移」，
+        // 保证同一帖内仍然按文档顺序铺，而不是几十张图并列后随便挑一张。
+        _imageDistance(entry, nodes, idx, tid) {
+            const el = nodes && nodes[idx];
+            if (el && typeof el.getBoundingClientRect === 'function') {
+                const r = el.getBoundingClientRect();
+                if (r.height || r.width) return Math.abs((r.top + r.bottom) / 2 - window.innerHeight / 2);
+            }
+            return this._postDistance(tid) + (Number.isFinite(idx) ? idx : 0) / 1000;
+        },
+        // 帖与视口中线的距离：用预览行/帖子行的中线算，取不到就给一个大值排到最后
+        _postDistance(tid) {
+            const entry = this.loadedPostCache.get(tid);
+            const dom = entry && entry.dom;
+            if (dom && typeof dom.getBoundingClientRect === 'function') {
+                const r = dom.getBoundingClientRect();
+                if (r.height || r.width) {
+                    const mid = (r.top + r.bottom) / 2;
+                    return Math.abs(mid - window.innerHeight / 2);
+                }
+            }
+            return 1e9;
+        },
+        // 滚动时重排：滚动期间暂停发新请求，停手 PREFETCH_ROLL_PAUSE_MS 后按新位置重算距离再续跑
+        _ensurePrefetchScrollWatch() {
+            if (this._prefetchScrollBound) return;
+            this._prefetchScrollBound = true;
+            const onScroll = () => {
+                if (!this._prefetchStarted) return;
+                // 滚动不再整队暂停：只放行距视口中线 1.2 屏以内的图，远处的等停手再补。
+                // 重算距离要逐张取 rect，压到每 120ms 一次，滚动本身不受影响。
+                this._prefetchNearOnly = true;
+                const now = Date.now();
+                this._lastScrollAt = now;
+                if (now - (this._prefetchDistAt || 0) >= CONST.PREFETCH_SCROLL_RETHROTTLE_MS) {
+                    this._prefetchDistAt = now;
+                    this._refreshPrefetchDistances();
+                }
+                if (this._prefetchPump) this._prefetchPump();
+                if (this._prefetchResumeTimer) clearTimeout(this._prefetchResumeTimer);
+                this._prefetchResumeTimer = setTimeout(() => {
+                    this._prefetchResumeTimer = null;
+                    this.resumePrefetch('scroll');
+                }, CONST.PREFETCH_ROLL_PAUSE_MS);
+            };
+            this._prefetchScrollHandler = onScroll;
+            window.addEventListener('scroll', onScroll, { passive: true });
+            // 标签页在后台时浏览器会钳住定时器，切口切回来不一定马上续；
+            // 回到前台补一次 pump + 重算距离，后台期间卡住的槽位也能尽快轮转。
+            if (!this._prefetchVisBound) {
+                this._prefetchVisBound = true;
+                document.addEventListener('visibilitychange', () => {
+                    // 页面进后台就停发新请求，别拿僵尸请求去占槽位
+                    this._prefetchHidden = document.hidden;
+                    if (document.hidden) {
+                        if (Util.isDebugEnabled() && this._prefetchStarted) {
+                            Util.log('debug', '页面进入后台，预取挂起', { done: this._prefetchRunDone, total: this._prefetchRunTotal });
+                        }
+                        return;
+                    }
+                    if (!this._prefetchStarted) return;
+                    this._prefetchNearOnly = false;
+                    this._refreshPrefetchDistances();
+                    if (this._prefetchPump) this._prefetchPump();
+                    if (Util.isDebugEnabled()) {
+                        Util.log('debug', '回到前台，预取续跑', { done: this._prefetchRunDone, total: this._prefetchRunTotal });
+                    }
+                });
+            }
+        },
+        pausePrefetch(reason) {
+            this._prefetchPaused = true;
+            if (reason === 'gallery') this._prefetchGalleryHold = true;
+        },
+        resumePrefetch(reason) {
+            this._prefetchNearOnly = false; // 停手即解除近处限制
+            if (this._prefetchGalleryHold) {
+                // 画廊开着：滚动恢复照旧，只是仍然「只铺当前帖 + 并发 1」
+                this._prefetchPaused = false;
+                this._refreshPrefetchDistances();
+                if (this._prefetchStarted && this._prefetchPump) this._prefetchPump();
+                return;
+            }
+            this._prefetchPaused = false;
+            this._refreshPrefetchDistances();
+            if (this._prefetchStarted && this._prefetchPump) this._prefetchPump();
+        },
+        // 画廊开关：打开立刻停（注意力在这一帖上，后台不许抢带宽），关闭后再等 PREFETCH_GALLERY_RESUME_MS 续上
+        // 画廊打开时不再「全停」——全停的代价是画廊往右滑的图要现场下载，用户看到转圈。
+        // 现在改成「只保当前这一帖 + 并发降到 1」：当前帖的图继续铺，别的帖先搁置，
+        // 既不会把带宽全让出去，也不跟眼前这张大图抢。
+        holdPrefetchForGallery(tid, urls, anchorIdx) {
+            this._prefetchGalleryHold = true;
+            this._prefetchOnlyTid = tid || this._urlTid();
+            // 不再整队暂停。画廊这批图进优先队列（当前往后 10 张先补），
+            // 列表里其余帖的剩余图继续按距离铺——用户明确要求开了画廊也照常预取。
+            this._prefetchPaused = false;
+            this._setGalleryUrls(urls, anchorIdx);
+            if (this._prefetchResumeTimer) {
+                clearTimeout(this._prefetchResumeTimer);
+                this._prefetchResumeTimer = null;
+            }
+            this._refreshPrefetchDistances();
+            if (this._prefetchStarted && this._prefetchPump) this._prefetchPump();
+        },
+        // 登记画廊图集：url -> 序号。空数组表示没有可优先的对象（退回全页距离排序）
+        _setGalleryUrls(urls, anchorIdx) {
+            if (!Array.isArray(urls) || !urls.length) {
+                this._prefetchGalleryUrls = null;
+                this._prefetchGalleryIndex = null;
+                return;
+            }
+            const idxMap = new Map();
+            urls.forEach((u, i) => {
+                if (u && !idxMap.has(u)) idxMap.set(u, i);
+            });
+            this._prefetchGalleryUrls = urls;
+            this._prefetchGalleryIndex = idxMap;
+            if (Number.isFinite(anchorIdx)) this._prefetchGalleryAnchor = anchorIdx;
+        },
+        // 画廊开着时的第一优先：当前索引往后 10 张 → 画廊这批其余 → 都没有就交给全页距离排序
+        _pickGalleryIndex(need) {
+            if (!this._prefetchGalleryHold) return -1;
+            const idxMap = this._prefetchGalleryIndex;
+            if (!idxMap || !idxMap.size) return -1;
+            const from = this._prefetchGalleryAnchor;
+            let best = -1;
+            let bestIdx = 0;
+            for (let i = 0; i < need.length; i++) {
+                const gi = idxMap.get(need[i].url);
+                if (gi === undefined) continue;
+                if (from >= 0 && gi > from && gi <= from + 10) {
+                    if (best < 0 || gi < bestIdx) {
+                        best = i;
+                        bestIdx = gi;
+                    }
+                }
+            }
+            if (best >= 0) return best;
+            for (let i = 0; i < need.length; i++) if (idxMap.has(need[i].url)) return i;
+            return -1;
+        },
+        // 画廊翻页时上报「当前在看第几张」：预取据此把「往后 10 张」排到最前
+        setGalleryAnchor(idx) {
+            const n = Number(idx);
+            if (!Number.isFinite(n)) return;
+            // 列表页画廊按图集排序，锚点同步给画廊优先队列
+            this._prefetchGalleryAnchor = n;
+            if (n === this._prefetchAnchorIdx) return;
+            this._prefetchAnchorIdx = n;
+            // 只铺当前帖；其它帖等关闭画廊再说
+            if (this._prefetchOnlyTid === null && this._prefetchGalleryHold) this._prefetchOnlyTid = this._urlTid();
+            if (this._prefetchStarted && this._prefetchPump) this._prefetchPump();
+        },
+        // 画廊对应的帖：帖子页直接读 URL；列表页画廊读不到就返回 null（退化为不筛选，只降并发）
+        _urlTid() {
+            const m = location.href.match(/[?&]tid=(\d+)/) || location.href.match(/thread-(\d+)-/);
+            return m ? m[1] : null;
+        },
+        releasePrefetchFromGallery() {
+            if (!this._prefetchGalleryHold) return;
+            this._prefetchGalleryHold = false; // 并发随之恢复 3
+            this._prefetchOnlyTid = null; // 解除「只铺当前帖」
+            this._prefetchGalleryUrls = null; // 画廊图集优先队列作废
+            this._prefetchGalleryIndex = null;
+            this._prefetchAnchorIdx = -1; // 清掉画廊位置锚点
+            if (this._prefetchGalleryTimer) clearTimeout(this._prefetchGalleryTimer);
+            this._prefetchGalleryTimer = setTimeout(() => {
+                this._prefetchGalleryTimer = null;
+                this._prefetchGalleryHold = false;
+                this._prefetchPaused = false;
+                this._refreshPrefetchDistances();
+                if (this._prefetchStarted && this._prefetchPump) this._prefetchPump();
+            }, CONST.PREFETCH_GALLERY_RESUME_MS);
+        },
+        // 重算所有待补帖的距离：滚动停下、画廊关闭时都会调一次
+        _refreshPrefetchDistances() {
+            const need = this._prefetchNeed;
+            if (!need || !need.length) return;
+            need.forEach((it) => {
+                const entry = this.loadedPostCache.get(it.tid);
+                it.dist = this._imageDistance(entry, this._entryImageNodes(entry), it.idx, it.tid);
+            });
+        },
+        // 掐断正在跑的预取：停止看图 / 翻页新增时调用。
+        // 已完成的图仍记在 _prefetchSeen（下次直接跳过），没跑完的从里面摘掉，下一轮可以重来。
+        _abortPrefetch() {
+            this._prefetchToken++;
+            this._prefetchStarted = false;
+            // 队列与运行态一起作废：残留的 need 会让下一次 _startPrefetch 以为还在跑
+            this._prefetchNeed = null;
+            this._prefetchPump = null;
+            this._prefetchPaused = false; // 画廊改为「降速 + 只保当前帖」，不再整体暂停
+            this._prefetchNearOnly = false;
+            if (this._prefetchRetryTimer) {
+                clearTimeout(this._prefetchRetryTimer);
+                this._prefetchRetryTimer = null;
+            }
+            if (this._prefetchResumeTimer) {
+                clearTimeout(this._prefetchResumeTimer);
+                this._prefetchResumeTimer = null;
+            }
+            if (this._prefetchGalleryTimer) {
+                clearTimeout(this._prefetchGalleryTimer);
+                this._prefetchGalleryTimer = null;
+            }
+            this._prefetchInflight.forEach((u) => this._prefetchSeen.delete(u));
+            this._prefetchInflight.clear();
+        },
+        // 预取补跑：翻页那一刻新帖常还没入队，_pageDone 会踩空窗提前成立，这一页的预取就被漏掉。
+        // 这里不等收尾判定，改成「每有新帖缓存落地就检查一次」——本页已收尾、预取还没跑，就防抖补一次。
+        _schedulePrefetch() {
+            if (!this._continuous || !this._pageDone || this._prefetchStarted) return;
+            if (this._prefetchRetryTimer) return; // 已经排着了，等它自己跑
+            this._prefetchRetryTimer = setTimeout(() => {
+                this._prefetchRetryTimer = null;
+                if (!this._continuous || !this._pageDone || this._prefetchStarted) return;
+                this._startPrefetch();
+            }, 800);
+        },
         _startContinuous() {
             this._continuous = true;
             this._stopped = false;
             this._doneToastShown = false;
             this._pageDone = false;
+            this._abortPrefetch();
             this._countedTids = new Set();
             this._doneTids = new Set();
             this._epoch++;                       // 轮次 +1：上一轮未完成的任务完成时不再计入
@@ -3377,6 +3980,7 @@
                     // 提示条无条件收掉：原先 hideLoading 只写在 _doneToastShown 首次为 false 的分支里，
                     // 第二次翻页完成后该标记已为 true，两条分支都不进，提示条会永久挂在右下角
                     this._pageDone = true;
+                    this._startPrefetch();
                     Util.hideLoading();
                     if (this._continuous) {
                         if (!this._doneToastShown) {
@@ -3406,6 +4010,7 @@
                     // 清残留 tid 顺带修掉「点[重试]没反应」：重试入口的卫语句会把残留 tid 直接 return 掉
                     this.processingTids.clear();
                     this._pageDone = true;
+                    this._startPrefetch();
                     Util.hideLoading();
                     if (!this._continuous) {
                         clearInterval(this._checkDoneTimer); this._checkDoneTimer = null;
@@ -3418,6 +4023,7 @@
         _stopContinuous() {
             this._continuous = false;
             this._stopped = true;
+            this._abortPrefetch();
             this.requestQueue.length = 0;
             this.processingTids.clear();
             this._loadDone = 0; this._loadTotal = 0;
@@ -5279,6 +5885,10 @@
                         <input type="checkbox" class="set-owner-meta mb-setting-checkbox" ${Util.userStore.get('mengbao.owner.metaEnabled', true) ? 'checked' : ''} style="cursor:pointer;" title="勾选 = 显示热度与已购（会逐帖请求详情页）；不勾选 = 完全不请求，也不显示">
                     </div>
                     <div class="mb-setting-row">
+                        <label title="开启后自动按发帖时间倒序排列所有板块的帖子">按发帖时间排序：</label>
+                        <input type="checkbox" class="set-sort-enabled mb-setting-checkbox" ${sortCfg.enabled ? 'checked' : ''} style="cursor:pointer;" title="开启后自动按发帖时间倒序排列所有板块的帖子">
+                    </div>
+                    <div class="mb-setting-row">
                         <label title="浏览过的帖子怎么标记：关闭 / 变灰并划线 / 只变灰不划线">已读帖子：</label>
                         <select class="set-browse-mode mb-input-base" title="浏览过的帖子怎么标记：选「关闭」则不再标记，也不再记录浏览历史（已记录的历史保留）；选「变灰划线」或「只变灰」会继续记录">
                             <option value="off" ${browseMode === 'off' ? 'selected' : ''}>关闭</option>
@@ -5286,11 +5896,6 @@
                             <option value="gray" ${browseMode === 'gray' ? 'selected' : ''}>只变灰</option>
                         </select>
                     </div>
-                    <div class="mb-setting-row">
-                        <label title="开启后自动按发帖时间倒序排列所有板块的帖子">按发帖时间排序：</label>
-                        <input type="checkbox" class="set-sort-enabled mb-setting-checkbox" ${sortCfg.enabled ? 'checked' : ''} style="cursor:pointer;" title="开启后自动按发帖时间倒序排列所有板块的帖子">
-                    </div>
-                    <div class="mb-setting-row"><label title="已读帖子的整行底色，只对未收藏的帖子生效（收藏行仍是蓝色高亮）">已读标记底色：</label><input type="color" class="set-browse-color mb-input-base" value="${Util.escapeHtml(Util.storage.get('mengbao.browse.color', '#f0f0f0'))}"></div>
                     <div class="mb-setting-row"><label title="自动翻页时的等待间隔（秒），防止请求过快被封">翻页延时（秒）：</label><input type="number" class="set-fanye-delay mb-input-base" value="${Util.storage.get('mengbao.fanye.delaySec', 5)}" min="0" max="10"></div>
                     <div class="mb-setting-row"><label title="右键点击帖子列表、搜索结果、帖子楼层、评论面板里的用户名时，按这里选的方式跳转；选「关闭」则不接管右键，保留浏览器原生菜单">右键点击用户名：</label>
                         <select class="set-jump-target mb-input-base">
@@ -5304,7 +5909,7 @@
             </div>
             <div class="mb-setting-sep"></div>
             <div class="mb-setting-section">
-                <h4><span class="icon">🖼️</span>${Util.escapeHtml(Util.userStore.get('mengbao.panel.nickname', '萌宝'))}看图</h4>
+                <h4 class="mb-has-toggle"><span><span class="icon">🖼️</span>${Util.escapeHtml(Util.userStore.get('mengbao.panel.nickname', '萌宝'))}看图</span><label class="mb-sect-toggle" title="点看图球开启持续看图后，本页所有帖子的前几张都加载完，再把这页各帖剩下的图后台预取下来；点开画廊可以直接滑，不用边看边等"><input type="checkbox" class="set-kantu-prefetch"${Util.storage.get('mengbao.kantu.prefetch', 1) ? ' checked' : ''}> 后台预取图片</label></h4>
                 <div class="mb-setting-grid">
                     <div class="mb-setting-row"><label>画廊背景色：</label><input type="color" class="set-kantu-gbg mb-input-base" value="${Util.escapeHtml(kantuCfg.GALLERY_BG_COLOR || '#faf8f5')}"></div>
                     <div class="mb-setting-row"><label>画廊卡片色：</label><input type="color" class="set-kantu-gcell mb-input-base" value="${Util.escapeHtml(kantuCfg.GALLERY_CELL_COLOR || '#f8fafc')}"></div>
@@ -5355,8 +5960,6 @@
                 else if (typeof moduleOwnerMeta !== 'undefined' && moduleOwnerMeta.init) moduleOwnerMeta.init();
             } catch (e) {}
         }
-        const browseColor = container.querySelector('.set-browse-color');
-        if (browseColor) Util.storage.set('mengbao.browse.color', Util.isValidColor(browseColor.value.trim()) ? browseColor.value.trim() : '#f0f0f0');
 
         const oldKantu = Util.storage.get('mengbao.kantu.config', DEFAULTS.kantu);
         const kantuNew = {};
@@ -5378,6 +5981,8 @@
         if (preloadInput) Util.storage.set('mengbao.kantu.preload', Util.clampNum(preloadInput.value, 1, 12, 3));
         const thumbHInput = container.querySelector('.set-kantu-thumbh');
         if (thumbHInput) Util.storage.set('mengbao.kantu.thumbH', Util.clampNum(thumbHInput.value, 120, 320, 200));
+        const prefetchEl = container.querySelector('.set-kantu-prefetch');
+        if (prefetchEl) Util.storage.set('mengbao.kantu.prefetch', prefetchEl.checked ? 1 : 0);
         applyRuntimeSettings();
         // 排序靠 URL 参数（filter=author&orderby=dateline）实现，前端改不了现有页面，只能刷新后重走
         const sortChanged = !!sortEnabled && sortEnabled.checked !== sortBefore;
@@ -5416,9 +6021,9 @@
     function applyRuntimeSettings() {
         const d = document.documentElement;
         try {
-            const bg = Util.storage.get('mengbao.browse.color', '#f0f0f0');
+            // 底色固定浅灰：设置面板不再提供颜色入口，mengbao.browse.color 已降为 legacy
             const strike = Util.storage.get('mengbao.browse.strike', true);
-            d.style.setProperty('--mb-browsed-bg', Util.isValidColor(String(bg)) ? bg : '#f0f0f0');
+            d.style.setProperty('--mb-browsed-bg', BROWSED_BG);
             d.style.setProperty('--mb-browsed-strike', strike ? 'line-through' : 'none');
             const kantuCfg = Util.storage.get('mengbao.kantu.config', DEFAULTS.kantu) || {};
             const galleryBg = Util.isValidColor(kantuCfg.GALLERY_BG_COLOR) ? kantuCfg.GALLERY_BG_COLOR : DEFAULTS.kantu.GALLERY_BG_COLOR;
@@ -6541,6 +7146,7 @@
         debugToggle.checked = Util.storage.get('mengbao.debug', false);
         debugToggle.onchange = () => {
             Util.storage.set('mengbao.debug', debugToggle.checked);
+            Util._dbgCache = null;
             // 每条日志走 Util.log 现读这个开关，改完立刻生效，不需要刷新
             Util.toast(debugToggle.checked ? '调试日志已开启' : '调试日志已关闭', 2000, 'info');
         };
@@ -7438,15 +8044,13 @@
             const now = Date.now();
             if (this._lastMarkAt && now - this._lastMarkAt < 150) return;
             this._lastMarkAt = now;
-            // 底色与划线按设置注入（自定义颜色只作用于非收藏行，收藏蓝底优先级不变）
+            // 底色固定浅灰（与 applyRuntimeSettings 同口径），划线按设置注入；收藏行的蓝底优先级不变
             // 只在值变化时才写根变量，避免每轮都触发一次强制重排
             try {
-                const bgRaw = Util.storage.get('mengbao.browse.color', '#f0f0f0');
-                const bgv = Util.isValidColor(String(bgRaw)) ? String(bgRaw) : '#f0f0f0';
                 const strike = Util.storage.get('mengbao.browse.strike', true);
-                if (this._styleBg !== bgv) {
-                    document.documentElement.style.setProperty('--mb-browsed-bg', bgv);
-                    this._styleBg = bgv;
+                if (this._styleBg !== BROWSED_BG) {
+                    document.documentElement.style.setProperty('--mb-browsed-bg', BROWSED_BG);
+                    this._styleBg = BROWSED_BG;
                 }
                 if (this._styleStrike !== strike) {
                     document.documentElement.style.setProperty('--mb-browsed-strike', strike ? 'line-through' : 'none');

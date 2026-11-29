@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0f6b6d">
-<meta name="description" content="萌宝小秘书 v1.8 使用指南：安装、页面支持、四个悬浮球、看图翻页过滤、详情增强、收藏馆、设置、多账号与全量配置导入导出。">
-<title>萌宝小秘书 · 使用指南 v1.8</title>
+<meta name="description" content="萌宝小秘书 v1.9 使用指南：安装、页面支持、四个悬浮球、看图翻页过滤、详情增强、收藏馆、设置、多账号与全量配置导入导出。">
+<title>萌宝小秘书 · 使用指南 v1.9</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f6b6d'/%3E%3Cpath d='M17 43V21h7l8 11 8-11h7v22h-7V31l-8 10-8-10v12z' fill='white'/%3E%3C/svg%3E">
 <style>
 :root{
@@ -79,10 +79,10 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 <body>
 <div class="wrap">
 <header class="masthead">
-  <p class="eyebrow">使用指南 · 正式版 v1.8</p>
+  <p class="eyebrow">使用指南 · 正式版 v1.9</p>
   <h1>萌宝小秘书 · 使用指南</h1>
   <div class="lede">从“我在哪个页面”出发，找到正确的球与全局设置。<strong>先分清入口，再理解数据边界</strong>，比背下一整页按钮更有用。</div>
-  <dl class="meta"><div><dt>对应脚本</dt><dd>v1.8 正式版 · 8,132 行</dd></div><div><dt>版本状态</dt><dd>正式版 · 已过真机验收</dd></div><div><dt>常驻入口</dt><dd>四个球 · 按页面出现</dd></div><div><dt>设置结构</dt><dd>通用 7 项 · 看图 6 项</dd></div><div><dt>数据位置</dt><dd>本地浏览器 · 按账号分桶</dd></div></dl>
+  <dl class="meta"><div><dt>对应脚本</dt><dd>v1.9 正式版 · 8,736 行</dd></div><div><dt>版本状态</dt><dd>正式版 · 已过真机验收</dd></div><div><dt>常驻入口</dt><dd>四个球 · 按页面出现</dd></div><div><dt>设置结构</dt><dd>通用 6 项 · 看图 7 项</dd></div><div><dt>数据位置</dt><dd>本地浏览器 · 按账号分桶</dd></div></dl>
 </header>
 <div class="toolbar" role="search">
   <div class="search"><input id="docSearch" type="search" placeholder="查找功能或关键词" aria-label="查找本页内容"><span id="searchCount" class="search-count" aria-live="polite"></span></div>
@@ -110,7 +110,7 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 <h3>安装与更新</h3>
 <ol class="steps">
 <li><b>准备用户脚本管理器。</b>使用支持 GM 存储与跨域请求能力的管理器，例如 Tampermonkey。直接把文件当普通网页 JavaScript 运行，不等同于安装油猴脚本。</li>
-<li><b>安装现役脚本。</b>通过项目仓库中的 <code>mengbao.user.js</code> 安装，或在管理器中新建脚本并粘贴完整源码。确认版本为 <code>1.8</code>（正式版）。</li>
+<li><b>安装现役脚本。</b>通过项目仓库中的 <code>mengbao.user.js</code> 安装，或在管理器中新建脚本并粘贴完整源码。确认版本为 <code>1.9</code>（正式版）。</li>
 <li><b>检查站点白名单。</b>已预置 2 个论坛域名，只在这些域名下介入。若站点不在名单内，可通过管理器菜单添加；不要在不了解结构时把脚本放到所有网站运行。</li>
 <li><b>打开一个支持的版块列表。</b>确认悬浮球出现、看图能生成预览、设置保存后刷新仍保留，再开始使用。</li>
 <li><b>更新前导出配置。</b>覆盖安装同一份脚本通常可保留管理器中的数据，但换浏览器、换设备、清理站点数据或改变存储命名空间前，应先导出。</li>
@@ -128,7 +128,7 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 </tbody></table></div>
 <h3><span class="tag green">全局 · GLOBAL</span> 跨页面生效</h3>
 <div class="table-wrap"><table><colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup><thead><tr><th>全局能力</th><th>主要作用范围</th><th>由什么控制</th></tr></thead><tbody>
-<tr><td><b>已读与收藏高亮</b></td><td>版块列表、搜索结果、用户主题等能识别帖子与作者的行</td><td>已读模式与底色、收藏高亮两色；收藏视觉优先</td></tr>
+<tr><td><b>已读与收藏高亮</b></td><td>版块列表、搜索结果、用户主题等能识别帖子与作者的行</td><td>已读三态（关闭 / 加底色+划线 / 只加底色）、收藏高亮两色；收藏视觉优先</td></tr>
 <tr><td><b>外观与用户名跳转</b></td><td>版心宽度（全站），以及列表、楼层、评论中的用户名</td><td>宽版模式、画廊配色、右键跳转目标</td></tr>
 <tr><td><b>热度与已购</b></td><td>「我的帖子」、个人主题页与帖子排行榜的帖子行内，以及帖子详情页标题行的火焰图标后</td><td>通用设置「帖子热度与已购」开关；显示门槛与售卖帖判定见设置与边界一节</td></tr>
 <tr><td><b>排行榜版块筛选</b></td><td>帖子排行榜页（榜单表格上方）</td><td>左键屏蔽某版块、右键只看某版块；按榜单类型与时段各自记忆，切换分类互不影响</td></tr>
@@ -185,9 +185,10 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 <h3>列表预览带</h3>
 <ul>
 <li>每帖默认先显示 <b>3 张</b>，可设 <b>1–12 张</b>；更多图片通过末尾“+”进入画廊。</li>
-<li>缩略图高度默认 <b>200px</b>，可设 <b>120–320px</b>；尚未展开时，执行代码使用的起点高度是 <b>120px</b>。</li>
+<li>缩略图高度默认 <b>200px</b>，可设 <b>120–320px</b>；填超出范围的数会被钳回区间内，过大的值会挤占正文可视区。</li>
 <li>滚动前会提前取图；抓页请求走同一个全局请求池（并发 4、间隔 80ms、同地址 60 秒内复用），当前帖优先于翻页与热度。</li>
-<li><b>持久化缓存上限 500 帖</b>：按浏览顺序淘汰最旧的，被淘汰的帖子滚回去要重新请求；写入前还有一道体积闸门，序列化超过约 200 万字符或本地配额不足时，先砍到最旧的 250 帖再写。预览缓存只是提速，不是长期备份。</li>
+<li><b>持久化缓存上限 500 帖</b>，按浏览顺序淘汰最旧；写入前还有体积闸门，序列化超过约 200 万字符或本地配额不足时，先砍到最旧的 250 帖再写。滚回去不用重新请求帖子。预览缓存只是提速，不是长期备份。</li>
+<li><b>后台预取</b>：持续看图后，本页各帖剩余图片按距视口距离在后台排队预取，点开画廊可直接滑；预取并发按最近成功耗时自动升降，滚动中只放行近处，页面进后台暂停、回前台续跑；可在看图设置里关闭。</li>
 </ul>
 <h3>异常图如何处理</h3>
 <div class="table-wrap"><table><colgroup><col style="width:25%"><col style="width:39%"><col style="width:36%"></colgroup><thead><tr><th>情况</th><th>脚本处理</th><th>用户看到什么</th></tr></thead><tbody>
@@ -202,6 +203,7 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 <li>滚轮切换图片，<kbd>Ctrl</kbd> + 滚轮缩放；缩放范围 <b>0.3×–5×</b>，放大后可拖动平移。</li>
 <li>支持顺时针 90° 旋转、底部缩略条定位；<kbd>Esc</kbd> 关闭画廊，双击图片或点击规定的空白 / 顶栏区域退出单图。</li>
 <li>图片加载超过 <b>3 秒</b>才显示慢加载提示，避免正常图片也频繁闪状态。</li>
+<li>画廊开着时后台预取先补当前帖：从当前看的这张往后 <b>10 张</b>排在最前，这 10 张下完再补同帖其余；别的帖等画廊关闭后接着铺，不会整队停住。</li>
 <li>页面正文里已经加载完成的同一张图会被直接拿来用，不再重复请求——翻到看过的图几乎即时显示。</li>
 <li>论坛自己的缺图占位（<code>MISSING_</code> 主机、<code>none.gif</code>）在采集阶段就被挡掉，不会变成一张灰色空图或占掉一个预览位置。</li>
 </ul>
@@ -238,18 +240,17 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 </ul>
 </section>
 <section id="g08" class="doc-section"><div class="section-head"><span class="section-no">08</span><h2>设置项：默认值与生效时机</h2></div>
-<p class="section-intro">入口：油猴管理器菜单 →“设置（v1.8）”。设置弹窗分为通用 7 项、看图 6 项、收藏馆入口，底部再排六个工具按钮：头像设置、重置位置、清除缓存、导出配置、导入配置、恢复默认。</p>
-<h3>通用设置（7 项）</h3>
+<p class="section-intro">入口：油猴管理器菜单 →“设置（v1.9）”。设置弹窗分为通用 6 项、看图 7 项（含标题行右侧「后台预取图片」开关），以及收藏馆入口；底部是六个工具按钮（头像设置、重置位置、清除缓存、导出配置、导入配置、恢复默认）和一个「调试日志」复选框。</p>
+<h3>通用设置（6 项）</h3>
 <div class="table-wrap"><table><colgroup><col style="width:22%"><col style="width:24%"><col style="width:31%"><col style="width:23%"></colgroup><thead><tr><th>设置</th><th>默认 / 范围</th><th>作用</th><th>生效时机</th></tr></thead><tbody>
 <tr><td>宽版模式</td><td>默认勾选（1200）</td><td>勾选 = 版心 1200，还原论坛旧版宽度，全站生效；不勾选 = 跟随论坛当前的 960 窄档</td><td>立即；建议刷新重排</td></tr>
 <tr><td>已读帖子</td><td>加底色 + 划线</td><td>关闭 / 加底色 + 划线 / 只加底色；关闭也停止新记录；记录上限 500 条</td><td>立即</td></tr>
-<tr><td>已读帖子底色</td><td><code>#f0f0f0</code></td><td>未收藏的已读帖整行底色；与收藏高亮同时命中时以收藏高亮优先</td><td>立即</td></tr>
 <tr><td>帖子热度与已购</td><td>默认开启</td><td>在「我的帖子」与个人主题页的标题右侧显示热度与购买人数，进详情页时标题行火焰后也直接出数；未达门槛的帖子不显示，购买数只有标价出售的帖子才有；关闭后不逐帖请求、也不显示</td><td>立即</td></tr>
 <tr><td>按发帖时间排序</td><td>默认开启</td><td>通过 URL 参数按发帖时间倒序</td><td>刷新后</td></tr>
 <tr><td>翻页延时</td><td>5 秒，0–10</td><td>持续翻页每页之间的等待</td><td>下一次调度</td></tr>
 <tr><td>右键点击用户名</td><td>个人资料</td><td>资料 / 主题 / 回复 / 关闭</td><td>下一次右键</td></tr>
 </tbody></table></div>
-<h3>萌宝看图（6 项）</h3>
+<h3>萌宝看图（7 项）</h3>
 <div class="table-wrap"><table><colgroup><col style="width:25%"><col style="width:25%"><col style="width:30%"><col style="width:20%"></colgroup><thead><tr><th>设置</th><th>默认 / 范围</th><th>作用</th><th>生效时机</th></tr></thead><tbody>
 <tr><td>画廊背景色</td><td><code>#faf8f5</code></td><td>网格整体背景</td><td>立即</td></tr>
 <tr><td>画廊卡片色</td><td><code>#f8fafc</code></td><td>图片卡片底色</td><td>立即</td></tr>
@@ -257,12 +258,14 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 <tr><td>收藏高亮标题</td><td><code>#d97706</code></td><td>收藏用户发帖的标题色</td><td>立即</td></tr>
 <tr><td>预览图数量</td><td>3，1–12</td><td>每帖预览带初始图片数</td><td>后续渲染</td></tr>
 <tr><td>预览图高度</td><td>200px，120–320</td><td>预览缩略图高度</td><td>后续渲染</td></tr>
+<tr><td>后台预取图片</td><td>默认勾选</td><td>持续看图后，把本页各帖剩余图片按距视口距离后台预取下来，点开画廊可以直接滑，不用边看边等；关闭则不发后台预取请求</td><td>立即</td></tr>
 </tbody></table></div>
+<p class="table-hint">已读行底色固定为浅灰 <code>#f0f0f0</code>，1.9 起不再提供自定义入口；旧版存过的自定义底色只作兼容保留，不参与渲染。</p>
 <p class="table-hint">“后续渲染”指已画好的预览带不会逐格重排；刷新、翻页或重新生成预览后按新值执行。</p>
 </section>
 <section id="g09" class="doc-section"><div class="section-head"><span class="section-no">09</span><h2>多账号、备份、导入与恢复默认</h2></div>
 <h3>哪些数据按账号分桶</h3>
-<p>收藏帖、收藏用户 / 分组 / 顺序、评分、已读、头像与昵称、评论面板宽度和最小字数、四球位置与折叠状态、过滤配置，以及配色、预览数量与高度、排序、已读开关与底色、翻页延时、跳转目标等个人设置，均按账号保存。白名单、调试开关、看图预览缓存与内部状态不随账号分桶。</p>
+<p>收藏帖、收藏用户 / 分组 / 顺序、评分、已读、头像与昵称、评论面板宽度和最小字数、四球位置与折叠状态、过滤配置，以及配色、预览数量与高度、排序、已读模式（三态）、翻页延时、跳转目标等个人设置，均按账号保存。白名单、调试开关、看图预览缓存与内部状态不随账号分桶。</p>
 <div class="notice tip"><p class="notice-title">账号识别不止一种方式</p><p>脚本结合页面 UID、个人入口与域名映射识别账号；无法确认时使用 guest 桶，并保留后续重新解析机会。UID 映射用于跨页面衔接，恢复默认时保留。</p></div>
 <h3>全量导出实际包含什么</h3>
 <div class="grid two">
@@ -317,7 +320,7 @@ details.fold{margin:12px 0;border:1px solid var(--line);border-radius:8px;backgr
 <li><a href="#g10">现状与边界</a></li>
 <li><a href="#g11">常见问题</a></li></ul></nav></aside>
 </div>
-<footer class="footer"><p>萌宝小秘书 · 独立自包含文档 · CSS 与交互脚本均内嵌，无外部资源。</p><p>正式版 v1.8 · 8,132 行 / 498,447 B · MD5: e9e9de14b6c16506a72c68554fab1d67</p></footer>
+<footer class="footer"><p>萌宝小秘书 · 独立自包含文档 · CSS 与交互脚本均内嵌，无外部资源。</p><p>正式版 v1.9 · 8,736 行 / 537,444 B · MD5: 4bc60b9036b5e49038ccb6687157adb9</p></footer>
 </div>
 <button id="backTop" class="backtop" type="button" aria-label="返回顶部" title="返回顶部">↑</button>
 <script>
